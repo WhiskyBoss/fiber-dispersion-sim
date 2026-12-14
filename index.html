@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>光纖色散模擬 Fiber Dispersion Simulator</title>
+<style>
+:root{--bg:#071018;--panel:#0e1c2a;--panel2:#122639;--ink:#e8f3fb;--mut:#9db8cc;--acc:#38c6f4;--acc2:#ffb454;--line:#1f3c55;--good:#4ade80}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1000px 500px at 80% -10%,#123a5c,var(--bg));color:var(--ink);font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;line-height:1.55}
+.wrap{max-width:1080px;margin:0 auto;padding:18px 14px 40px}
+header{padding:22px 4px 8px}.kicker{color:var(--acc);letter-spacing:.18em;font-size:.78rem;font-weight:700}
+h1{margin:.2em 0;font-size:clamp(1.6rem,5vw,2.6rem)} .sub{color:var(--mut);max-width:760px}
+.grid{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:860px){.grid{grid-template-columns:330px 1fr}}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+label{display:block;font-size:.88rem;color:var(--mut);margin:12px 0 4px}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}select{width:100%;padding:9px;border-radius:9px;background:#0a1826;color:var(--ink);border:1px solid var(--line)}
+button{background:var(--acc);color:#04202f;border:0;border-radius:10px;padding:10px 14px;font-weight:800;cursor:pointer;margin:6px 6px 0 0}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+canvas{width:100%;height:240px;display:block;background:#08141f;border:1px solid var(--line);border-radius:12px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}
+.stat{background:#0a1826;border:1px solid var(--line);border-radius:12px;padding:10px}.stat .v{font-size:1.15rem;font-weight:800;color:var(--acc2);font-variant-numeric:tabular-nums}.stat .k{font-size:.78rem;color:var(--mut)}
+.note{color:var(--mut);font-size:.9rem}.warn{border-left:4px solid var(--acc2);padding:8px 12px;background:rgba(255,180,84,.08);border-radius:0 10px 10px 0}
+footer{color:var(--mut);font-size:.85rem;margin-top:22px;border-top:1px solid var(--line);padding-top:14px}
+code{color:var(--acc)}h2{font-size:1.05rem;margin:.2em 0 .6em}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<div class="kicker">NONLINEAR OPTICS · NLSE · SPLIT-STEP FOURIER</div>
+<h1>🌐 光纖色散模擬</h1>
+<p class="sub">Fiber Dispersion Simulator — 用對稱分步傅立葉法（split-step Fourier）直接積分非線性薛丁格方程式（NLSE），觀察群速度色散（GVD）、自相位調變（SPM）與光孤子傳播，並以隨機位元序列估計眼圖。</p>
+</header>
+
+<div class="grid">
+<section class="card" aria-label="參數">
+<h2>脈衝與光纖參數</h2>
+<label>脈衝形狀</label>
+<select id="shape"><option value="sech">雙曲正割 sech（孤子形）</option><option value="gaussian">高斯 Gaussian</option></select>
+<label>脈衝寬度 T₀ (ps) <b id="vT0"></b></label><input id="T0" type="range" min="1" max="30" step="0.5" value="10">
+<label>峰值功率 P₀ (W) <b id="vP0"></b></label><input id="P0" type="range" min="0" max="5" step="0.05" value="0.45">
+<label>群速度色散 β₂ (ps²/km) <b id="vB2"></b></label><input id="beta2" type="range" min="-40" max="40" step="1" value="-20">
+<label>非線性係數 γ (1/W/km) <b id="vG"></b></label><input id="gamma" type="range" min="0" max="10" step="0.1" value="2">
+<label>傳播距離 L (km) <b id="vL"></b></label><input id="L" type="range" min="0" max="200" step="1" value="60">
+<label>衰減 α (dB/km) <b id="vA"></b></label><input id="alpha" type="range" min="0" max="1" step="0.05" value="0">
+<label>啁啾參數 C <b id="vC"></b></label><input id="chirp" type="range" min="-3" max="3" step="0.1" value="0">
+<div>
+<button id="presetSoliton">基本孤子 N=1</button>
+<button id="presetLinear" class="ghost">純線性色散</button>
+<button id="presetSPM" class="ghost">強 SPM</button>
+</div>
+<p class="note">標準單模光纖於 1550 nm 約 β₂≈−20 ps²/km、γ≈1–3 /W/km。β₂&lt;0 為反常色散，可與 SPM 平衡形成亮孤子；β₂&gt;0 為正常色散，脈衝只會展寬。</p>
+</section>
+
+<section class="card">
+<h2>時域強度 |A(T)|²（藍：輸入，橘：輸出）</h2>
+<canvas id="cvTime" width="900" height="360"></canvas>
+<h2 style="margin-top:16px">頻譜 |Ã(ω)|²（相對頻率，THz）</h2>
+<canvas id="cvSpec" width="900" height="300"></canvas>
+<div class="stats" id="stats"></div>
+</section>
+</div>
+
+<section class="card" style="margin-top:14px">
+<h2>眼圖估計（隨機 NRZ 位元序列）</h2>
+<p class="note">以固定種子產生 32 位元偽隨機序列（位元間隔 = 4T₀），整段波形以同一 NLSE 傳播後依位元週期摺疊。Q 因子由「1」與「0」取樣分布的平均與標準差估計，僅供教學量級參考，非完整通訊鏈路模擬（未含接收機濾波、雜訊與抖動模型）。</p>
+<canvas id="cvEye" width="900" height="320"></canvas>
+<div class="stats" id="eyeStats"></div>
+</section>
+
+<section class="card" style="margin-top:14px">
+<h2>模型說明</h2>
+<p class="note">方程式（隨動座標系，忽略 β₃ 以上高階色散、拉曼與自陡峭效應）：<br>
+<code>∂A/∂z = −(α/2)A − i(β₂/2)∂²A/∂T² + iγ|A|²A</code><br>
+數值法：對稱分步傅立葉（Strang splitting）— 半步非線性相位 → FFT 至頻域乘上色散相位 <code>exp(iβ₂ω²h/2)</code> → IFFT → 半步非線性；步長依色散／非線性長度自動細分。特徵長度 L<sub>D</sub>=T₀²/|β₂|、L<sub>NL</sub>=1/(γP₀)，孤子階數 N=√(L<sub>D</sub>/L<sub>NL</sub>)。N=1 的 sech 脈衝在反常色散中形狀不變；N≥2 為高階孤子，會週期性壓縮再回復（孤子週期 z₀=(π/2)L<sub>D</sub>）。</p>
+<p class="warn">誠實標示：本頁為教學用理想化 NLSE 模型，參數為典型量級示意；實際光纖需量測 β₂、γ、衰減與偏振模色散，不能直接用於工程設計。</p>
+</section>
+
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利教育用途，內容僅供學習與示範，不構成工程、投資或專業建議；模擬結果為理想化模型近似，實際應用請諮詢專業人士並以實測為準。</p>
+</footer>
+</div>
+
+<script>
+"use strict";
+/* ---------- FFT (iterative radix-2, in-place) ---------- */
+function fft(re, im, invert){
+  var n = re.length;
+  for(var i=1,j=0;i<n;i++){
+    var bit = n>>1;
+    for(; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if(i<j){ var tr=re[i];re[i]=re[j];re[j]=tr; var ti=im[i];im[i]=im[j];im[j]=ti; }
+  }
+  for(var len=2; len<=n; len<<=1){
+    var ang = 2*Math.PI/len * (invert?1:-1);
+    var wr=Math.cos(ang), wi=Math.sin(ang);
+    for(var i2=0;i2<n;i2+=len){
+      var cwr=1, cwi=0;
+      for(var k=0;k<len/2;k++){
+        var ur=re[i2+k], ui=im[i2+k];
+        var vr=re[i2+k+len/2]*cwr - im[i2+k+len/2]*cwi;
+        var vi=re[i2+k+len/2]*cwi + im[i2+k+len/2]*cwr;
+        re[i2+k]=ur+vr; im[i2+k]=ui+vi;
+        re[i2+k+len/2]=ur-vr; im[i2+k+len/2]=ui-vi;
+        var nwr=cwr*wr-cwi*wi; cwi=cwr*wi+cwi*wr; cwr=nwr;
+      }
+    }
+  }
+  if(invert){ for(var q=0;q<n;q++){ re[q]/=n; im[q]/=n; } }
+}
+function sech(x){ var e=Math.exp(-Math.abs(x)); return 2*e/(1+e*e); }
+
+/* ---------- Characteristic quantities ---------- */
+function dispersionLength(T0,beta2){ return beta2===0?Infinity:(T0*T0)/Math.abs(beta2); }       // km
+function nonlinearLength(gamma,P0){ return (gamma===0||P0===0)?Infinity:1/(gamma*P0); }          // km
+function solitonOrder(T0,P0,beta2,gamma){
+  if(beta2>=0||gamma<=0||P0<=0) return 0;
+  return Math.sqrt(gamma*P0*T0*T0/Math.abs(beta2));
+}
+function solitonPeriod(T0,beta2){ return (Math.PI/2)*dispersionLength(T0,beta2); }               // km
+/* Analytic RMS-width broadening of an unchirped Gaussian under pure GVD.
+   Field A=sqrt(P0) exp(-T^2/(2T0^2)); intensity RMS sigma=T0/sqrt(2) at z=0,
+   sigma(z)=sigma0*sqrt(1+(z/LD)^2), LD=T0^2/|beta2|. */
+function gaussianBroadening(T0,beta2,z){
+  var LD=dispersionLength(T0,beta2);
+  return Math.sqrt(1+Math.pow(z/LD,2));
+}
+
+/* ---------- NLSE split-step propagation ----------
+   opts: shape 'sech'|'gaussian', T0 ps, P0 W, beta2 ps^2/km, gamma /W/km,
+         L km, alphaDb dB/km, chirp C, N grid (power of 2), window ps (full),
+         field optional {re,im} custom input, steps optional override.   */
+function propagate(o){
+  o=o||{};
+  var shape=o.shape||"sech", T0=o.T0==null?10:o.T0, P0=o.P0==null?0.45:o.P0;
+  var beta2=o.beta2==null?-20:o.beta2, gamma=o.gamma==null?2:o.gamma;
+  var L=o.L==null?60:o.L, alphaDb=o.alphaDb||0, C=o.chirp||0;
+  var N=o.N||1024, window=o.window||Math.max(40*T0,200);
+  var dt=window/N, t=new Float64Array(N), re=new Float64Array(N), im=new Float64Array(N);
+  var i,k;
+  for(i=0;i<N;i++) t[i]=(i-N/2)*dt;
+  if(o.field){ re.set(o.field.re); im.set(o.field.im); }
+  else{
+    var amp=Math.sqrt(Math.max(P0,0));
+    for(i=0;i<N;i++){
+      var x=t[i]/T0, env = shape==="gaussian"?Math.exp(-x*x/2):sech(x);
+      var ph = shape==="gaussian" ? -0.5*C*x*x : 0; // chirp applied to Gaussian convention
+      if(shape!=="gaussian") ph=-0.5*C*x*x;
+      re[i]=amp*env*Math.cos(ph); im[i]=amp*env*Math.sin(ph);
+    }
+  }
+  var inRe=Float64Array.from(re), inIm=Float64Array.from(im);
+  // angular frequencies (rad/ps), FFT order
+  var omega=new Float64Array(N);
+  for(i=0;i<N;i++){ var f=(i<=N/2?i:i-N)/window; omega[i]=2*Math.PI*f; }
+  var alphaLin=alphaDb*Math.log(10)/10; // power attenuation /km
+  // step count: resolve min(LD,LNL) finely, bounded for interactivity
+  var LD=dispersionLength(T0,beta2), LNL=nonlinearLength(gamma,P0);
+  var scale=Math.min(isFinite(LD)?LD:1e9, isFinite(LNL)?LNL:1e9);
+  var steps=o.steps||Math.max(1,Math.min(1200,Math.ceil(L/Math.max(scale/14,1e-6))));
+  if(L===0) steps=0;
+  var h=steps?L/steps:0;
+  function nonlinear(half){
+    if(gamma===0) return;
+    for(var j=0;j<N;j++){
+      var p=re[j]*re[j]+im[j]*im[j], ph=gamma*p*half;
+      var c=Math.cos(ph), s=Math.sin(ph);
+      var r=re[j]*c-im[j]*s; im[j]=re[j]*s+im[j]*c; re[j]=r;
+    }
+  }
+  var att=steps?Math.exp(-alphaLin*h/2):1;
+  var dispC=new Float64Array(N), dispS=new Float64Array(N);
+  for(i=0;i<N;i++){ var ph2=0.5*beta2*omega[i]*omega[i]*h;
+    dispC[i]=Math.cos(ph2)*att; dispS[i]=Math.sin(ph2)*att; }
+  for(k=0;k<steps;k++){
+    nonlinear(h/2);
+    fft(re,im,false);
+    for(i=0;i<N;i++){
+      var c=dispC[i], s=dispS[i];
+      var r=re[i]*c-im[i]*s; im[i]=re[i]*s+im[i]*c; re[i]=r;
+    }
+    fft(re,im,true);
+    nonlinear(h/2);
+  }
+  function metrics(rr,ii){
+    var energy=0,peak=0,mean=0,m2=0;
+    for(var j=0;j<N;j++){ var p=rr[j]*rr[j]+ii[j]*ii[j]; energy+=p*dt; if(p>peak)peak=p; mean+=t[j]*p*dt; }
+    mean/=energy;
+    for(var j2=0;j2<N;j2++){ var p2=rr[j2]*rr[j2]+ii[j2]*ii[j2]; m2+=(t[j2]-mean)*(t[j2]-mean)*p2*dt; }
+    return {energy:energy,peak:peak,mean:mean,rmsWidth:Math.sqrt(m2/energy)};
+  }
+  var mi=metrics(inRe,inIm), mo=metrics(re,im);
+  // spectrum (shifted, freq in THz = cycles/ps)
+  var sre=Float64Array.from(re), sim=Float64Array.from(im);
+  fft(sre,sim,false);
+  var freq=new Float64Array(N), spec=new Float64Array(N), specIn=new Float64Array(N);
+  var ire=Float64Array.from(inRe), iim=Float64Array.from(inIm); fft(ire,iim,false);
+  for(i=0;i<N;i++){
+    var idx=(i+N/2)%N;
+    freq[i]=(i-N/2)/window;
+    spec[i]=(sre[idx]*sre[idx]+sim[idx]*sim[idx])*dt*dt;
+    specIn[i]=(ire[idx]*ire[idx]+iim[idx]*iim[idx])*dt*dt;
+  }
+  function specRms(sp){
+    var e=0,m=0,v=0,j;
+    for(j=0;j<N;j++){ e+=sp[j]; m+=freq[j]*sp[j]; }
+    m/=e;
+    for(j=0;j<N;j++) v+=(freq[j]-m)*(freq[j]-m)*sp[j];
+    return Math.sqrt(v/e);
+  }
+  return {
+    t:t, re:re, im:im, inRe:inRe, inIm:inIm, dt:dt, N:N, window:window, steps:steps,
+    intensity:Array.from({length:N},function(_,j){return re[j]*re[j]+im[j]*im[j];}),
+    intensityIn:Array.from({length:N},function(_,j){return inRe[j]*inRe[j]+inIm[j]*inIm[j];}),
+    freq:freq, spectrum:spec, spectrumIn:specIn,
+    energyIn:mi.energy, energyOut:mo.energy, peakIn:mi.peak, peakOut:mo.peak,
+    rmsIn:mi.rmsWidth, rmsOut:mo.rmsWidth,
+    broadening:mo.rmsWidth/mi.rmsWidth,
+    specRmsIn:specRms(specIn), specRmsOut:specRms(spec),
+    LD:LD, LNL:LNL, Nsol:solitonOrder(T0,P0,beta2,gamma), z0:solitonPeriod(T0,beta2)
+  };
+}
+
+/* ---------- Eye-diagram estimation ---------- */
+function mulberry32(seed){ return function(){ seed|=0; seed=seed+0x6D2B79F5|0; var t=Math.imul(seed^seed>>>15,1|seed); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+function eyeDiagram(o){
+  o=o||{};
+  var T0=o.T0==null?10:o.T0, bits=o.bits||32, seed=o.seed==null?42:o.seed;
+  var Tb=4*T0, window=bits*Tb, N=1024, dt=window/N;
+  var rnd=mulberry32(seed), pattern=[], i;
+  for(i=0;i<bits;i++) pattern.push(rnd()<0.5?0:1);
+  if(!pattern.includes(1)) pattern[0]=1;
+  if(!pattern.includes(0)) pattern[1]=0;
+  var re=new Float64Array(N), im=new Float64Array(N), amp=Math.sqrt(Math.max(o.P0==null?0.45:o.P0,0));
+  for(i=0;i<N;i++){
+    var tt=i*dt, v=0;
+    for(var b=0;b<bits;b++){
+      if(!pattern[b]) continue;
+      var d=tt-(b+0.5)*Tb;
+      // periodic distance for FFT wrap consistency
+      d=((d+window/2)%window+window)%window-window/2;
+      v+= (o.shape==="gaussian"?Math.exp(-(d/T0)*(d/T0)/2):sech(d/T0));
+    }
+    re[i]=amp*v;
+  }
+  var res=propagate({field:{re:re,im:im},T0:T0,P0:o.P0,beta2:o.beta2,gamma:o.gamma,L:o.L,alphaDb:o.alphaDb||0,N:N,window:window,steps:o.steps||500});
+  var inten=res.intensity, perBit=Math.round(Tb/dt);
+  var traces=[];
+  for(var b2=1;b2<bits-1;b2++){
+    var tr=[];
+    for(var s=-perBit;s<perBit;s++){
+      var idx=((Math.round((b2+0.5)*perBit)+s)%N+N)%N;
+      tr.push(inten[idx]);
+    }
+    traces.push(tr);
+  }
+  // sample at bit centres, split by transmitted bit
+  var ones=[], zeros=[];
+  for(var b3=0;b3<bits;b3++){
+    var cIdx=Math.round((b3+0.5)*perBit)%N;
+    (pattern[b3]?ones:zeros).push(inten[cIdx]);
+  }
+  function ms(a){ var m=a.reduce(function(x,y){return x+y;},0)/a.length;
+    var v=a.reduce(function(x,y){return x+(y-m)*(y-m);},0)/a.length;
+    return {mean:m,sd:Math.sqrt(v)}; }
+  var m1=ms(ones), m0=ms(zeros);
+  var Q=(m1.mean-m0.mean)/Math.max(m1.sd+m0.sd,1e-12);
+  var opening=(m1.mean-3*m1.sd)-(m0.mean+3*m0.sd);
+  return {pattern:pattern,traces:traces,Tb:Tb,perBit:perBit,ones:m1,zeros:m0,Q:Q,
+          eyeOpening:opening,relativeOpening:Math.max(-1,Math.min(1,opening/Math.max(m1.mean-m0.mean,1e-12))),result:res};
+}
+
+/* ---------- UI ---------- */
+var $=function(id){return document.getElementById(id);};
+var state={result:null,eye:null,params:null};
+function readParams(){
+  return {shape:$("shape").value,T0:+$("T0").value,P0:+$("P0").value,beta2:+$("beta2").value,
+          gamma:+$("gamma").value,L:+$("L").value,alphaDb:+$("alpha").value,chirp:+$("chirp").value};
+}
+function fmt(x,d){ if(!isFinite(x)) return "∞"; return (+x).toFixed(d==null?2:d); }
+function drawPlot(cv,xs,series,xlabel){
+  if(!cv) return;
+  var ctx=null; try{ ctx=cv.getContext&&cv.getContext("2d"); }catch(e){ ctx=null; }
+  if(!ctx) return;
+  var W=cv.width,H=cv.height,pad=44;
+  ctx.clearRect(0,0,W,H);
+  var xmin=xs[0],xmax=xs[xs.length-1],ymax=0,i,s;
+  for(s=0;s<series.length;s++) for(i=0;i<series[s].y.length;i++) if(series[s].y[i]>ymax)ymax=series[s].y[i];
+  if(ymax<=0)ymax=1; ymax*=1.12;
+  ctx.strokeStyle="#1f3c55";ctx.fillStyle="#9db8cc";ctx.font="20px system-ui";ctx.lineWidth=1;
+  for(var g=0;g<=4;g++){ var y=H-pad-(H-2*pad)*g/4;
+    ctx.beginPath();ctx.moveTo(pad,y);ctx.lineTo(W-14,y);ctx.stroke();
+    ctx.fillText(fmt(ymax*g/4,2),4,y+6); }
+  ctx.fillText(fmt(xmin,0),pad,H-12); ctx.fillText(fmt(xmax,0),W-70,H-12);
+  ctx.fillText(xlabel,W/2-30,H-12);
+  series.forEach(function(sr){
+    ctx.strokeStyle=sr.color;ctx.lineWidth=2.4;ctx.beginPath();
+    for(var i2=0;i2<xs.length;i2++){
+      var x=pad+(W-pad-14)*(xs[i2]-xmin)/(xmax-xmin);
+      var y=H-pad-(H-2*pad)*sr.y[i2]/ymax;
+      if(i2===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+    }
+    ctx.stroke();
+  });
+}
+function drawEye(eye){
+  var cv=$("cvEye"); if(!cv||!eye) return;
+  var ctx=null; try{ ctx=cv.getContext&&cv.getContext("2d"); }catch(e){ ctx=null; }
+  if(!ctx) return;
+  var W=cv.width,H=cv.height,pad=44,ymax=0;
+  eye.traces.forEach(function(tr){tr.forEach(function(v){if(v>ymax)ymax=v;});});
+  if(ymax<=0)ymax=1; ymax*=1.1;
+  ctx.clearRect(0,0,W,H);ctx.strokeStyle="#1f3c55";ctx.fillStyle="#9db8cc";ctx.font="20px system-ui";
+  ctx.strokeRect(pad,14,W-pad-14,H-56);
+  ctx.fillText("−Tb",pad,H-12);ctx.fillText("取樣時刻",W/2-34,H-12);ctx.fillText("+Tb",W-60,H-12);
+  ctx.lineWidth=1.4;
+  eye.traces.forEach(function(tr,ti){
+    ctx.strokeStyle=eye.pattern[ti+1]?"rgba(56,198,244,.55)":"rgba(255,180,84,.55)";
+    ctx.beginPath();
+    tr.forEach(function(v,i){
+      var x=pad+(W-pad-14)*i/(tr.length-1), y=14+(H-56)*(1-v/ymax);
+      if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+    });
+    ctx.stroke();
+  });
+}
+function stat(k,v){return '<div class="stat"><div class="v">'+v+'</div><div class="k">'+k+'</div></div>';}
+function update(){
+  var p=readParams(); state.params=p;
+  $("vT0").textContent=p.T0+" ps"; $("vP0").textContent=fmt(p.P0)+" W";
+  $("vB2").textContent=p.beta2+" ps²/km"; $("vG").textContent=fmt(p.gamma,1)+" /W/km";
+  $("vL").textContent=p.L+" km"; $("vA").textContent=fmt(p.alphaDb)+" dB/km"; $("vC").textContent=fmt(p.chirp,1);
+  var r=propagate(p); state.result=r;
+  // crop time axis to +-6*T0*max(1,broadening) for readability
+  var span=Math.min(r.window/2,Math.max(6*p.T0,4*r.rmsOut));
+  var xs=[],yin=[],yout=[];
+  for(var i=0;i<r.N;i++) if(Math.abs(r.t[i])<=span){xs.push(r.t[i]);yin.push(r.intensityIn[i]);yout.push(r.intensity[i]);}
+  drawPlot($("cvTime"),xs,[{y:yin,color:"#38c6f4"},{y:yout,color:"#ffb454"}],"T (ps)");
+  var fspan=Math.max(6*r.specRmsOut,0.05),fx=[],fin=[],fout=[];
+  for(var j=0;j<r.N;j++) if(Math.abs(r.freq[j])<=fspan){fx.push(r.freq[j]);fin.push(r.spectrumIn[j]);fout.push(r.spectrum[j]);}
+  drawPlot($("cvSpec"),fx,[{y:fin,color:"#38c6f4"},{y:fout,color:"#ffb454"}],"Δf (THz)");
+  var regime = p.beta2<0&&r.Nsol>0.85&&r.Nsol<1.15?"基本孤子（近平衡）":
+               p.beta2<0&&r.Nsol>=1.15?"高階孤子":"色散主導／展寬";
+  $("stats").innerHTML=
+    stat("孤子階數 N",fmt(r.Nsol))+
+    stat("色散長度 L_D (km)",fmt(r.LD,1))+
+    stat("非線性長度 L_NL (km)",fmt(r.LNL,1))+
+    stat("孤子週期 z₀ (km)",fmt(r.z0,1))+
+    stat("RMS 寬度比（出/入）",fmt(r.broadening,3))+
+    stat("峰值功率比",fmt(r.peakIn?r.peakOut/r.peakIn:0,3))+
+    stat("頻譜 RMS 寬 (THz)",fmt(r.specRmsOut,4))+
+    stat("能量比（出/入）",fmt(r.energyIn?r.energyOut/r.energyIn:0,3))+
+    stat("狀態判讀",regime)+
+    stat("分步步數",r.steps);
+  var eye=eyeDiagram(p); state.eye=eye;
+  drawEye(eye);
+  $("eyeStats").innerHTML=
+    stat("位元間隔 Tb (ps)",fmt(eye.Tb,0))+
+    stat("等效速率 (Gb/s)",fmt(1000/eye.Tb,1))+
+    stat("Q 因子估計",fmt(eye.Q,2))+
+    stat("相對眼高開度",fmt(eye.relativeOpening,3))+
+    stat("「1」平均強度 (W)",fmt(eye.ones.mean,3))+
+    stat("「0」平均強度 (W)",fmt(eye.zeros.mean,3));
+}
+["shape","T0","P0","beta2","gamma","L","alpha","chirp"].forEach(function(id){
+  $(id).addEventListener("input",update); $(id).addEventListener("change",update);
+});
+$("presetSoliton").addEventListener("click",function(){
+  // N=1: P0=|beta2|/(gamma T0^2) with T0=10,beta2=-20,gamma=2 -> 0.1 W... use T0=5
+  $("shape").value="sech";$("T0").value=10;$("beta2").value=-20;$("gamma").value=2;
+  $("P0").value=(20/(2*100)).toFixed(2);$("L").value=80;$("alpha").value=0;$("chirp").value=0;update();
+});
+$("presetLinear").addEventListener("click",function(){
+  $("shape").value="gaussian";$("P0").value=0.05;$("gamma").value=0;$("beta2").value=-20;$("L").value=50;$("chirp").value=0;update();
+});
+$("presetSPM").addEventListener("click",function(){
+  $("shape").value="gaussian";$("T0").value=10;$("P0").value=3;$("beta2").value=0;$("gamma").value=3;$("L").value=5;$("alpha").value=0;$("chirp").value=0;update();
+});
+update();
+
+window.__app={fft:fft,sech:sech,propagate:propagate,eyeDiagram:eyeDiagram,
+  dispersionLength:dispersionLength,nonlinearLength:nonlinearLength,
+  solitonOrder:solitonOrder,solitonPeriod:solitonPeriod,
+  gaussianBroadening:gaussianBroadening,state:state,update:update};
+</script>
+</body>
+</html>
